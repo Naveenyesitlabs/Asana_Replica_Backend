@@ -8,12 +8,15 @@ use App\Notifications\ResetPasswordEmail;
 use App\Notifications\VerifyAccountEmail;
 use App\Services\Common\ActionTokenService;
 use App\Services\Common\ActivityLogger;
+use App\Services\Common\MediaUrl;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
@@ -24,6 +27,7 @@ final class AuthService
     public function __construct(
         private readonly ActivityLogger $activityLogger,
         private readonly ActionTokenService $actionTokens,
+        private readonly MediaUrl $mediaUrl,
     ) {
     }
 
@@ -370,5 +374,137 @@ final class AuthService
                 $lockedUser->user_id,
             );
         });
+    }
+
+    public function getProfile(User $user): array
+    {
+        return [
+            'user_id' => $user->user_id,
+            'full_name' => $user->full_name,
+            'email' => $user->email,
+            'profile_picture_url' => $this->mediaUrl->forStorageKey($user->profile_picture_storage_key),
+            'contact_number' => $user->contact_number,
+            'designation' => $user->designation,
+            'account_status' => $user->account_status,
+            'user_role' => $user->user_role,
+            'email_verified_at' => $user->email_verified_at?->toIso8601String(),
+            'account_preferences' => $user->account_preferences,
+            'notification_preferences' => $user->notification_preferences,
+            'registered_at' => $user->registered_at?->toIso8601String(),
+            'last_login_at' => $user->last_login_at?->toIso8601String(),
+        ];
+    }
+
+    public function updatePreferences(User $user, array $attributes): User
+    {
+        return DB::transaction(function () use ($user, $attributes): User {
+            $lockedUser = User::query()
+                ->whereKey($user->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $updates = [];
+
+            if (array_key_exists('account_preferences', $attributes)) {
+                $updates['account_preferences'] = array_replace(
+                    $lockedUser->account_preferences ?? [],
+                    $attributes['account_preferences'],
+                );
+            }
+
+            if (array_key_exists('notification_preferences', $attributes)) {
+                $updates['notification_preferences'] = array_replace_recursive(
+                    $lockedUser->notification_preferences ?? [],
+                    $attributes['notification_preferences'],
+                );
+            }
+
+            $lockedUser->forceFill([
+                ...$updates,
+                'updated_at' => now('UTC'),
+            ])->save();
+
+            $this->activityLogger->record(
+                'ACCOUNT',
+                'PREFERENCES_UPDATED',
+                'SUCCESS',
+                $lockedUser->user_id,
+                $lockedUser->user_id,
+                'USER',
+                $lockedUser->user_id,
+                ['updated_sections' => array_keys($updates)],
+            );
+
+            return $lockedUser->refresh();
+        });
+    }
+
+    public function updateProfile(User $user, array $attributes): User
+    {
+        $picture = $attributes['profile_picture'] ?? null;
+        unset($attributes['profile_picture']);
+
+        if ($picture instanceof UploadedFile) {
+            $newPictureKey = $picture->store('profile-pictures/'.$user->user_id, 'local');
+
+            if (! is_string($newPictureKey)) {
+                throw new ServiceUnavailableHttpException(null, 'The profile picture could not be saved.');
+            }
+
+            $attributes['profile_picture_storage_key'] = $newPictureKey;
+        } else {
+            $newPictureKey = null;
+        }
+
+        if ($attributes === []) {
+            throw ValidationException::withMessages([
+                'profile' => 'Provide at least one profile field to update.',
+            ]);
+        }
+
+        $oldPictureKey = $user->profile_picture_storage_key;
+
+        try {
+            $updatedUser = DB::transaction(function () use ($user, $attributes): User {
+                $lockedUser = User::query()
+                    ->whereKey($user->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $lockedUser->forceFill([
+                    ...$attributes,
+                    'updated_at' => now('UTC'),
+                ])->save();
+
+                $this->activityLogger->record(
+                    'ACCOUNT',
+                    'PROFILE_UPDATED',
+                    'SUCCESS',
+                    $lockedUser->user_id,
+                    $lockedUser->user_id,
+                    'USER',
+                    $lockedUser->user_id,
+                    ['updated_fields' => array_keys($attributes)],
+                );
+
+                return $lockedUser;
+            });
+        } catch (Throwable $exception) {
+            if ($newPictureKey !== null) {
+                Storage::disk('local')->delete($newPictureKey);
+            }
+
+            throw $exception;
+        }
+
+        if (
+            $newPictureKey !== null
+            && is_string($oldPictureKey)
+            && str_starts_with($oldPictureKey, 'profile-pictures/'.$user->user_id.'/')
+        ) {
+            Storage::disk('local')->delete($oldPictureKey);
+        }
+
+        return $updatedUser->refresh();
     }
 }

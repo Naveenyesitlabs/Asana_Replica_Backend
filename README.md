@@ -35,4 +35,23 @@ Login issues a Sanctum Bearer token; Sanctum stores its hash in `personal_access
 
 `POST /api/v1/auth/change-password` requires the current Sanctum Bearer token, current password, and a confirmed new password. It revokes other active tokens while keeping the current token valid.
 
+Auth routes are in `routes/auth.php`; `routes/api.php` contains non-Auth API routes such as health checks.
+
+`GET /api/v1/auth/get-profile` returns the authenticated user's profile and preferences with a `profile_picture_url`. That URL uses the common, Sanctum-protected `GET /api/v1/media?key=...` endpoint. `PATCH /api/v1/auth/update-profile` updates profile fields and optionally accepts a private image upload. Email changes require verification.
+
+`PATCH /api/v1/auth/preferences` updates account preferences (`language`, `timezone`, `date_format`) and notification preferences (`in_app` and `email` toggles for assignments, mentions, invitations, and due dates). Send only the settings being changed; omitted settings keep their existing values.
+
+For multipart profile updates on PHP 8.2, send the form as `POST` and include `_method=PATCH`; PHP parses multipart uploads for `POST`, then Laravel applies the method override:
+
+```powershell
+curl.exe --request POST "http://127.0.0.1:8000/api/v1/auth/update-profile" `
+  --header "Accept: application/json" `
+  --header "Authorization: Bearer PASTE_FULL_SANCTUM_TOKEN_HERE" `
+  --form "_method=PATCH" `
+  --form "full_name=Updated Name" `
+  --form "contact_number=9876543210" `
+  --form "designation=Developer" `
+  --form "profile_picture=@C:\path\to\profile.jpg"
+```
+
 The three Module 1 tables already exist in `asana_replica`. The untouched Laravel scaffold migrations still describe Laravel's default schema; do not run the full `php artisan migrate` until those migrations are replaced with the reviewed Module 1 schema. The Sanctum migration was applied by itself.

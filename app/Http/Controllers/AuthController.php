@@ -7,11 +7,14 @@ use App\Http\Requests\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Auth\ChangePasswordRequest;
 use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Requests\Auth\ResetPasswordRequest;
+use App\Http\Requests\Auth\UpdateProfileRequest;
+use App\Http\Requests\Auth\UpdatePreferencesRequest;
 use App\Http\Requests\Auth\VerifyEmailRequest;
 use App\Services\AuthService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 final class AuthController extends Controller
 {
@@ -113,6 +116,44 @@ final class AuthController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Password changed successfully. Other active tokens were revoked.',
+        ]);
+    }
+
+    public function myProfile(Request $request, AuthService $auth): JsonResponse
+    {
+        return response()->json([
+            'success' => true,
+            'message' => 'Profile fetched successfully.',
+            'data' => [
+                'profile' => $auth->getProfile($request->user()),
+            ],
+        ]);
+    }
+
+    public function updateProfile(UpdateProfileRequest $request, AuthService $auth): JsonResponse
+    {
+        $user = $auth->updateProfile($request->user(), $request->validated());
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Profile updated successfully.',
+            'data' => [
+                'profile' => $auth->getProfile($user),
+            ],
+        ]);
+    }
+
+    public function updatePreferences(UpdatePreferencesRequest $request, AuthService $auth): JsonResponse
+    {
+        $user = $auth->updatePreferences($request->user(), $request->validated());
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Preferences updated successfully.',
+            'data' => [
+                'account_preferences' => $user->account_preferences,
+                'notification_preferences' => $user->notification_preferences,
+            ],
         ]);
     }
 
