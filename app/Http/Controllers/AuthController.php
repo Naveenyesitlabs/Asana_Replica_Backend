@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Auth\ChangePasswordRequest;
+use App\Http\Requests\Auth\DeactivateAccountRequest;
 use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Requests\Auth\ResetPasswordRequest;
 use App\Http\Requests\Auth\UpdateProfileRequest;
@@ -74,6 +75,35 @@ final class AuthController extends Controller
         ]);
     }
 
+    public function logout(Request $request, AuthService $auth): JsonResponse
+    {
+        $auth->logout($request->user());
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Logged out successfully.',
+        ]);
+    }
+
+    public function mySessions(Request $request, AuthService $auth): JsonResponse
+    {
+        return response()->json([
+            'success' => true,
+            'message' => 'Sessions fetched successfully.',
+            'data' => ['sessions' => $auth->getSessions($request->user())],
+        ]);
+    }
+
+    public function deactivateAccount(DeactivateAccountRequest $request, AuthService $auth): JsonResponse
+    {
+        $auth->deactivateAccount($request->user(), $request->validated('current_password'));
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Account deactivated successfully.',
+        ]);
+    }
+
     public function verifyEmail(VerifyEmailRequest $request, AuthService $auth): JsonResponse
     {
         $user = $auth->verifyEmail($request->validated('token'));
@@ -86,6 +116,17 @@ final class AuthController extends Controller
                 'account_status' => $user->account_status,
                 'email_verified_at' => $user->email_verified_at->toIso8601String(),
             ],
+        ]);
+    }
+
+    public function verifyEmailChange(VerifyEmailRequest $request, AuthService $auth): JsonResponse
+    {
+        $user = $auth->verifyEmailChange($request->validated('token'));
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Email changed successfully. Please log in again.',
+            'data' => ['email' => $user->email],
         ]);
     }
 
@@ -132,11 +173,23 @@ final class AuthController extends Controller
 
     public function updateProfile(UpdateProfileRequest $request, AuthService $auth): JsonResponse
     {
-        $user = $auth->updateProfile($request->user(), $request->validated());
+        $attributes = $request->validated();
+        $newEmail = $attributes['email'] ?? null;
+        unset($attributes['email']);
+
+        if ($newEmail === $request->user()->email_normalized) {
+            $newEmail = null;
+        }
+
+        $user = $attributes === [] ? $request->user() : $auth->updateProfile($request->user(), $attributes);
+
+        if ($newEmail !== null) {
+            $auth->requestEmailChange($user, $newEmail);
+        }
 
         return response()->json([
             'success' => true,
-            'message' => 'Profile updated successfully.',
+            'message' => $newEmail !== null ? 'Profile updated. Verify your new email address using the link sent to it.' : 'Profile updated successfully.',
             'data' => [
                 'profile' => $auth->getProfile($user),
             ],

@@ -4,16 +4,20 @@ namespace App\Services;
 
 use App\Models\User;
 use App\Models\UserSession;
+use App\Models\WorkspaceMember;
 use App\Notifications\ResetPasswordEmail;
 use App\Notifications\VerifyAccountEmail;
+use App\Notifications\VerifyEmailChangeEmail;
 use App\Services\Common\ActionTokenService;
 use App\Services\Common\ActivityLogger;
 use App\Services\Common\MediaUrl;
+use Carbon\CarbonInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Http\UploadedFile;
@@ -99,9 +103,8 @@ final class AuthService
                 );
 
                 try {
-                    $verificationUrl = route('api.v1.auth.verify-email', ['token' => $token['plain']]);
                     $user->notify(new VerifyAccountEmail(
-                        $verificationUrl,
+                        $token['plain'],
                         config('account.action_token_ttl_minutes'),
                     ));
                 } catch (Throwable) {
@@ -148,6 +151,17 @@ final class AuthService
             }
 
             $token = $user->createToken('asana-api', ['*'], $expiresAt);
+
+            UserSession::query()->create([
+                'session_id' => (string) Str::uuid(),
+                'user_id' => $user->user_id,
+                'session_token_hash' => $token->accessToken->token,
+                'login_at' => $now,
+                'last_activity_at' => $now,
+                'expires_at' => $expiresAt,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
 
             $user->forceFill([
                 'last_login_at' => $now,
@@ -220,6 +234,116 @@ final class AuthService
         });
     }
 
+    public function requestEmailChange(User $user, string $newEmail): void
+    {
+        if (config('mail.default') !== 'smtp') {
+            throw new ServiceUnavailableHttpException(null, 'Configure SMTP in the local .env file before changing email.');
+        }
+
+        DB::transaction(function () use ($user, $newEmail): void {
+            $lockedUser = User::query()->whereKey($user->getKey())->lockForUpdate()->firstOrFail();
+
+            if ($lockedUser->account_status !== 'ACTIVE' || $lockedUser->email_verified_at === null) {
+                throw new AuthorizationException('This account is not active.');
+            }
+
+            if ($newEmail === $lockedUser->email_normalized) {
+                throw ValidationException::withMessages([
+                    'email' => 'Enter a different email address.',
+                ]);
+            }
+
+            $now = now('UTC');
+            $token = $this->actionTokens->issue();
+            $ttl = config('account.action_token_ttl_minutes');
+
+            $lockedUser->forceFill([
+                'pending_email' => $newEmail,
+                'action_token_hash' => $token['hash'],
+                'action_token_type' => 'EMAIL_CHANGE',
+                'action_token_issued_at' => $now,
+                'action_token_expires_at' => $now->copy()->addMinutes($ttl),
+                'updated_at' => $now,
+            ])->save();
+
+            $this->activityLogger->record(
+                'ACCOUNT', 'EMAIL_CHANGE_REQUESTED', 'SUCCESS',
+                $lockedUser->user_id, $lockedUser->user_id, 'USER', $lockedUser->user_id,
+            );
+
+            try {
+                Notification::route('mail', $newEmail)->notify(new VerifyEmailChangeEmail(
+                    $token['plain'],
+                    $ttl,
+                ));
+            } catch (Throwable) {
+                throw new ServiceUnavailableHttpException(null, 'Verification email could not be delivered. Check SMTP settings in .env.');
+            }
+        });
+    }
+
+    public function verifyEmailChange(string $token): User
+    {
+        try {
+            return DB::transaction(function () use ($token): User {
+                $now = now('UTC');
+                $user = User::query()
+                    ->where('action_token_hash', $this->actionTokens->hash($token))
+                    ->where('action_token_type', 'EMAIL_CHANGE')
+                    ->where('account_status', 'ACTIVE')
+                    ->whereNotNull('pending_email')
+                    ->where('action_token_expires_at', '>', $now)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($user === null) {
+                    throw ValidationException::withMessages([
+                        'token' => 'This email change link is invalid or expired.',
+                    ]);
+                }
+
+                if (User::query()
+                    ->where('email_normalized', $user->pending_email)
+                    ->whereKeyNot($user->getKey())
+                    ->exists()) {
+                    throw ValidationException::withMessages([
+                        'email' => 'This email address is already in use.',
+                    ]);
+                }
+
+                $user->forceFill([
+                    'email' => $user->pending_email,
+                    'email_normalized' => $user->pending_email,
+                    'email_verified_at' => $now,
+                    'pending_email' => null,
+                    'action_token_hash' => null,
+                    'action_token_type' => null,
+                    'action_token_issued_at' => null,
+                    'action_token_expires_at' => null,
+                    'updated_at' => $now,
+                ])->save();
+
+                $this->endAllSessions($user, 'SECURITY_REVOKED', $now);
+                $user->tokens()->delete();
+
+                $this->activityLogger->record(
+                    'ACCOUNT', 'EMAIL_CHANGED', 'SUCCESS',
+                    $user->user_id, $user->user_id, 'USER', $user->user_id,
+                );
+
+                return $user;
+            });
+        } catch (QueryException $exception) {
+            if (($exception->errorInfo[1] ?? null) === 1062) {
+                throw ValidationException::withMessages([
+                    'email' => 'This email address is already in use.',
+                ]);
+            }
+
+            throw $exception;
+        }
+    }
+
     public function requestPasswordReset(string $email): void
     {
         if (config('mail.default') !== 'smtp') {
@@ -266,6 +390,7 @@ final class AuthService
             try {
                 $user->notify(new ResetPasswordEmail(
                     $token['plain'],
+                    $user->email,
                     config('account.action_token_ttl_minutes'),
                 ));
             } catch (Throwable) {
@@ -309,14 +434,7 @@ final class AuthService
 
             $user->tokens()->delete();
 
-            UserSession::query()
-                ->where('user_id', $user->user_id)
-                ->whereNull('ended_at')
-                ->update([
-                    'ended_at' => $now,
-                    'end_reason' => 'PASSWORD_RESET',
-                    'updated_at' => $now,
-                ]);
+            $this->endAllSessions($user, 'PASSWORD_RESET', $now);
 
             $this->activityLogger->record(
                 'ACCOUNT',
@@ -336,8 +454,11 @@ final class AuthService
         $currentTokenId = $currentToken instanceof PersonalAccessToken
             ? $currentToken->getKey()
             : null;
+        $currentTokenHash = $currentToken instanceof PersonalAccessToken
+            ? $currentToken->token
+            : null;
 
-        DB::transaction(function () use ($user, $attributes, $currentTokenId): void {
+        DB::transaction(function () use ($user, $attributes, $currentTokenId, $currentTokenHash): void {
             $lockedUser = User::query()
                 ->whereKey($user->getKey())
                 ->lockForUpdate()
@@ -359,8 +480,18 @@ final class AuthService
             $tokens = $lockedUser->tokens();
 
             if ($currentTokenId !== null) {
+                UserSession::query()
+                    ->where('user_id', $lockedUser->user_id)
+                    ->whereNull('ended_at')
+                    ->where('session_token_hash', '!=', $currentTokenHash)
+                    ->update([
+                        'ended_at' => $now,
+                        'end_reason' => 'PASSWORD_CHANGED',
+                        'updated_at' => $now,
+                    ]);
                 $tokens->where('id', '!=', $currentTokenId)->delete();
             } else {
+                $this->endAllSessions($lockedUser, 'PASSWORD_CHANGED', $now);
                 $tokens->delete();
             }
 
@@ -374,6 +505,137 @@ final class AuthService
                 $lockedUser->user_id,
             );
         });
+    }
+
+    public function logout(User $user): void
+    {
+        $token = $user->currentAccessToken();
+
+        if (! $token instanceof PersonalAccessToken) {
+            throw new AuthorizationException('A Bearer token is required to log out.');
+        }
+
+        DB::transaction(function () use ($user, $token): void {
+            $now = now('UTC');
+
+            UserSession::query()
+                ->where('user_id', $user->user_id)
+                ->where('session_token_hash', $token->token)
+                ->whereNull('ended_at')
+                ->update([
+                    'ended_at' => $now,
+                    'end_reason' => 'LOGOUT',
+                    'updated_at' => $now,
+                ]);
+
+            $user->tokens()->whereKey($token->getKey())->delete();
+
+            $this->activityLogger->record(
+                'ACCOUNT', 'LOGOUT', 'SUCCESS',
+                $user->user_id, $user->user_id, 'USER', $user->user_id,
+            );
+        });
+    }
+
+    public function getSessions(User $user): array
+    {
+        $currentToken = $user->currentAccessToken();
+
+        return $user->tokens()
+            ->where(function ($query): void {
+                $query->whereNull('expires_at')->orWhere('expires_at', '>', now('UTC'));
+            })
+            ->orderByDesc('created_at')
+            ->get()
+            ->map(fn (PersonalAccessToken $token): array => [
+                'session_id' => $token->getKey(),
+                'is_current' => $currentToken instanceof PersonalAccessToken
+                    && $token->getKey() === $currentToken->getKey(),
+                'login_at' => $token->created_at?->toIso8601String(),
+                'last_used_at' => $token->last_used_at?->toIso8601String(),
+                'expires_at' => $token->expires_at?->toIso8601String(),
+            ])
+            ->all();
+    }
+
+    public function deactivateAccount(User $user, string $currentPassword): void
+    {
+        DB::transaction(function () use ($user, $currentPassword): void {
+            $lockedUser = User::query()->whereKey($user->getKey())->lockForUpdate()->firstOrFail();
+
+            if (! Hash::check($currentPassword, $lockedUser->password_hash)) {
+                throw ValidationException::withMessages([
+                    'current_password' => 'The current password is incorrect.',
+                ]);
+            }
+
+            if ($lockedUser->account_status !== 'ACTIVE') {
+                throw new AuthorizationException('This account is not active.');
+            }
+
+            if (WorkspaceMember::query()
+                ->where('user_id', $lockedUser->user_id)
+                ->where('member_status', 'ACTIVE')
+                ->where('workspace_role', 'WORKSPACE_OWNER')
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'account' => 'Transfer ownership of your workspaces before deactivating your account.',
+                ]);
+            }
+
+            $now = now('UTC');
+
+            WorkspaceMember::query()
+                ->where('user_id', $lockedUser->user_id)
+                ->where('member_status', 'ACTIVE')
+                ->update([
+                    'member_status' => 'REMOVED',
+                    'removed_at' => $now,
+                    'removed_by_user_id' => $lockedUser->user_id,
+                    'updated_at' => $now,
+                ]);
+
+            WorkspaceMember::query()
+                ->where('invited_email', $lockedUser->email_normalized)
+                ->where('member_status', 'INVITED')
+                ->update([
+                    'member_status' => 'REVOKED',
+                    'invitation_token_hash' => null,
+                    'responded_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+            $lockedUser->forceFill([
+                'account_status' => 'DEACTIVATED',
+                'deactivated_at' => $now,
+                'action_token_hash' => null,
+                'action_token_type' => null,
+                'action_token_issued_at' => null,
+                'action_token_expires_at' => null,
+                'pending_email' => null,
+                'updated_at' => $now,
+            ])->save();
+
+            $this->endAllSessions($lockedUser, 'ACCOUNT_DEACTIVATED', $now);
+            $lockedUser->tokens()->delete();
+
+            $this->activityLogger->record(
+                'ACCOUNT', 'ACCOUNT_DEACTIVATED', 'SUCCESS',
+                $lockedUser->user_id, $lockedUser->user_id, 'USER', $lockedUser->user_id,
+            );
+        });
+    }
+
+    private function endAllSessions(User $user, string $reason, CarbonInterface $now): void
+    {
+        UserSession::query()
+            ->where('user_id', $user->user_id)
+            ->whereNull('ended_at')
+            ->update([
+                'ended_at' => $now,
+                'end_reason' => $reason,
+                'updated_at' => $now,
+            ]);
     }
 
     public function getProfile(User $user): array

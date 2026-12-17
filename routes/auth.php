@@ -10,6 +10,18 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/auth/login', [AuthController::class, 'login'])
         ->middleware('throttle:5,1')
         ->name('api.v1.auth.login');
+    Route::post('/auth/logout', [AuthController::class, 'logout'])
+        ->middleware('auth:sanctum')
+        ->name('api.v1.auth.logout');
+    Route::get('/auth/my-sessions', [AuthController::class, 'mySessions'])
+        ->middleware('auth:sanctum')
+        ->name('api.v1.auth.my-sessions');
+    Route::post('/auth/deactivate-account', [AuthController::class, 'deactivateAccount'])
+        ->middleware(['auth:sanctum', 'throttle:3,1'])
+        ->name('api.v1.auth.deactivate-account');
+    Route::get('/auth/verify-email-change', [AuthController::class, 'verifyEmailChange'])
+        ->middleware('throttle:10,1')
+        ->name('api.v1.auth.verify-email-change');
     Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])
         ->middleware('throttle:3,1')
         ->name('api.v1.auth.forgot-password');

@@ -13,6 +13,7 @@ app/
   Services/Common/                Shared token, activity-log, and media URL services
 routes/api.php                    Non-Auth API routes, including health
 routes/auth.php                   Versioned authentication routes
+routes/workspace.php              Versioned workspace routes
 config/account.php                Account action-token and session expiry
 ```
 
@@ -24,8 +25,14 @@ config/account.php                Account action-token and session expiry
 
 `POST /api/v1/auth/change-password` requires a Sanctum Bearer token and the current password. It updates the password hash and revokes other tokens while keeping the current token active.
 
-`GET /api/v1/auth/get-profile` uses the Sanctum Bearer token to return only the authenticated user's profile fields and preferences, including a URL for any profile picture. The common `GET /api/v1/media?key=...` endpoint streams authorized private media. `PATCH /api/v1/auth/update-profile` updates the name, contact number, designation, or private profile picture. Email changes require a separate verification flow.
+Sanctum tokens determine active API sessions. Login records a matching hash in `user_sessions`; logout ends the history record and deletes the current token. Account deactivation requires the current password, blocks active Workspace Owners until ownership is transferred, ends memberships, and revokes all tokens.
+
+Email changes require a one-time verification link sent to the new address. The old email stays active until verification succeeds. Verification clears the action token and revokes active sessions.
+
+`GET /api/v1/auth/get-profile` uses the Sanctum Bearer token to return only the authenticated user's profile fields and preferences, including a URL for any profile picture. The common `GET /api/v1/media?key=...` endpoint streams authorized private media. `PATCH /api/v1/auth/update-profile` updates the name, contact number, designation, or private profile picture, and starts verified email change when `email` is supplied with a different value.
 
 `PATCH /api/v1/auth/preferences` updates account and notification preferences. Partial updates preserve preference values that were not sent.
+
+Module 2 begins with `GET /api/v1/workspaces/my-workspaces` and `POST /api/v1/workspaces/create-workspace`. Workspace creation stores the workspace and Owner membership in one transaction, assigns the latest Free plan version, and records `WORKSPACE_CREATED` in the common activity log. The shared media endpoint also authorizes workspace logo reads for active members.
 
 Passwords are hashed by Laravel's model cast. Raw passwords and reset tokens are excluded from API responses and audit details. Timestamps use UTC. The three Module 1 tables remain; Sanctum adds `personal_access_tokens`, with a UUID morph key for the existing UUID user IDs.

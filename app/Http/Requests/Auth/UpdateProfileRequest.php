@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Auth;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdateProfileRequest extends FormRequest
 {
@@ -13,11 +14,13 @@ class UpdateProfileRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
-        $fullName = $this->input('full_name');
-
-        $this->merge([
-            'full_name' => is_string($fullName) ? trim($fullName) : $fullName,
-        ]);
+        if ($this->exists('full_name')) {
+            $fullName = $this->input('full_name');
+            $this->merge(['full_name' => is_string($fullName) ? trim($fullName) : $fullName]);
+        }
+        if ($this->exists('email') && is_string($this->input('email'))) {
+            $this->merge(['email' => mb_strtolower(trim($this->input('email')))]);
+        }
     }
 
     public function rules(): array
@@ -27,15 +30,8 @@ class UpdateProfileRequest extends FormRequest
             'contact_number' => ['sometimes', 'nullable', 'string', 'max:20'],
             'designation' => ['sometimes', 'nullable', 'string', 'max:120'],
             'profile_picture' => ['sometimes', 'required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'email' => ['sometimes', 'required', 'email', 'max:254', Rule::unique('users', 'email_normalized')->ignore($this->user()->getKey(), 'user_id')],
         ];
     }
 
-    public function withValidator($validator): void
-    {
-        $validator->after(function ($validator): void {
-            if ($this->exists('email')) {
-                $validator->errors()->add('email', 'Email changes require a separate verification flow.');
-            }
-        });
-    }
 }
