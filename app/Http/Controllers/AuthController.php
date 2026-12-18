@@ -11,6 +11,7 @@ use App\Http\Requests\Auth\ResetPasswordRequest;
 use App\Http\Requests\Auth\UpdateProfileRequest;
 use App\Http\Requests\Auth\UpdatePreferencesRequest;
 use App\Http\Requests\Auth\VerifyEmailRequest;
+use App\Http\Requests\Auth\VerifyRegistrationEmailRequest;
 use App\Services\AuthService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -104,17 +105,17 @@ final class AuthController extends Controller
         ]);
     }
 
-    public function verifyEmail(VerifyEmailRequest $request, AuthService $auth): JsonResponse
+    public function verifyEmail(VerifyRegistrationEmailRequest $request, AuthService $auth): JsonResponse
     {
-        $user = $auth->verifyEmail($request->validated('token'));
+        $session = $auth->verifyEmail($request->validated('email_verification_token'));
 
         return response()->json([
             'success' => true,
             'message' => 'Email verified. Your account is active.',
             'data' => [
-                'user_id' => $user->user_id,
-                'account_status' => $user->account_status,
-                'email_verified_at' => $user->email_verified_at->toIso8601String(),
+                'accessToken' => $session['access_token'],
+                'user' => $auth->getProfile($session['user']),
+                'isProfileVerified' => true,
             ],
         ]);
     }

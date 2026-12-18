@@ -29,7 +29,7 @@ Emails include links for both `FRONTEND_LOCAL_URL` and `FRONTEND_DEPLOYED_URL`. 
 }
 ```
 
-Optional fields: `contact_number`, `designation`. The API creates a pending account, stores only a hash of the single-use verification token, and sends the verification link through SMTP. `GET /api/v1/auth/verify-email?token=...` verifies the email and activates the account.
+Optional fields: `contact_number`, `designation`. The API creates a pending account, stores only a hash of the single-use verification token, and sends the verification link through SMTP. `GET /api/v1/auth/verify-email?email_verification_token=...` verifies the email, activates the account, and returns a Sanctum `accessToken`, `user`, and `isProfileVerified: true`. Older `token` query links remain accepted.
 
 `GET /api/v1/health` reports API and MySQL connection status. Registration refuses to send verification links through Laravel's `log` mailer so raw tokens are not written to application logs.
 
@@ -65,6 +65,20 @@ The three Module 1 tables already exist in `asana_replica`. The untouched Larave
 
 ## Workspace APIs
 
-`GET /api/v1/workspaces/my-workspaces` returns the signed-in user's active workspaces. `POST /api/v1/workspaces/create-workspace` creates a workspace on the Free plan and adds the creator as its Owner. Both require a Sanctum Bearer token. Creation accepts `workspace_name`, optional `description`, and optional image `logo` (JPG, PNG, or WebP, up to 2 MB). Workspace logos use the existing private media URL and are readable by active workspace members.
+`GET /api/v1/workspaces/my-workspaces` returns the signed-in user's active workspaces. `POST /api/v1/workspaces/create-workspace` creates a workspace on the Free plan and adds the creator as its Owner. Both require a Sanctum Bearer token. Creation requires `workspace_name` and `workspace_type` (`PERSONAL` or `TEAM`); `description` and image `logo` (JPG, PNG, or WebP, up to 2 MB) are optional. Workspace logos use the existing private media URL and are readable by active workspace members.
 
-After creating the Module 2 tables, insert the agreed Free plan (five active users, including the Owner) with `C:\xampp82\php\php.exe artisan db:seed --class=FreePlanSeeder`. This seeder does not run the unrelated scaffold seeder.
+`PATCH /api/v1/workspaces/update-workspace` requires `workspace_id` in the request body and lets the active Owner update `workspace_name`, `workspace_type`, `description`, and/or `logo`. Omit unchanged fields; an empty `description` clears it. For a logo upload on PHP 8.2, send multipart `POST` with `_method=PATCH` as shown for profile pictures above.
+
+`GET /api/v1/workspaces/list-workspace-members?workspace_id=...` returns a summary of active members (member ID, name, designation, role, picture) and pending invites. Active members can use it; only the Workspace Owner sees unexpired pending invitation emails. The response includes `can_view_pending_invites` so clients can show the correct view.
+
+`GET /api/v1/workspaces/list-workspace-projects?workspace_id=...` lists active projects in a workspace for an active member. The Workspace Owner sees all active projects; a Workspace Member sees workspace-visible projects, projects they own or explicitly belong to, and team-visible projects for teams they actively belong to once the Teams module tables exist. Archived and deleted projects are excluded. It requires a Sanctum Bearer token. The `projects` and `project_members` tables can be installed with `C:\xampp82\php\php.exe artisan migrate --path=database/migrations/2026_12_18_000001_create_projects_and_project_members_tables.php --force`.
+
+`GET /api/v1/workspaces/get-workspace-member-profile?workspace_member_id=...` returns one active member's full workspace profile, including email, contact number, and join date, only to active members of the same workspace. `POST /api/v1/workspaces/invite-member` accepts `workspace_id` and `email`; only the Workspace Owner can invite. It emails a one-time token and records a pending invitation. Invitations expire after 60 minutes; expired invitations can be sent again. Clicking the email link uses `GET` on the same `/invite-member` path: an existing verified account joins immediately, while an unregistered recipient is sent to the frontend registration page and joins after verifying that email within the invitation's lifetime. Acceptance checks the plan limit and consumes the token.
+
+`DELETE /api/v1/workspaces/remove-workspace-member` takes `workspace_id` and `workspace_member_id` as JSON. Only the Workspace Owner can remove an active Member. The Owner cannot remove their own membership; ownership must be transferred first. Removed members lose workspace access, and the removal is recorded in the activity log.
+
+`POST /api/v1/workspaces/leave-workspace` takes `workspace_id` as JSON. An active Member can leave their own workspace; their membership becomes `LEFT` and workspace access ends. The Owner must transfer ownership before leaving.
+
+API validation errors return a flat `success: false` and `message` response with HTTP 422.
+
+After creating the Module 2 tables, insert or update the Free plan (two active users, including the Owner) with `C:\xampp82\php\php.exe artisan db:seed --class=FreePlanSeeder`. This seeder does not run the unrelated scaffold seeder.

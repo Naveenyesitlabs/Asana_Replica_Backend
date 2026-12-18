@@ -25,7 +25,7 @@ final class VerifyAccountEmail extends Notification
     public function toMail($notifiable): MailMessage
     {
         $links = FrontendLinks::forPage('/email-verification', [
-            'token' => $this->token,
+            'email_verification_token' => $this->token,
             'flow' => 'registration',
         ]);
 

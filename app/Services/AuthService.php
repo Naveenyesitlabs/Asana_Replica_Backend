@@ -32,6 +32,7 @@ final class AuthService
         private readonly ActivityLogger $activityLogger,
         private readonly ActionTokenService $actionTokens,
         private readonly MediaUrl $mediaUrl,
+        private readonly WorkspaceService $workspaces,
     ) {
     }
 
@@ -129,10 +130,8 @@ final class AuthService
 
     public function login(array $credentials): array
     {
-        $now = now('UTC');
-        $expiresAt = $now->copy()->addMinutes(config('account.session_ttl_minutes'));
-
-        $login = DB::transaction(function () use ($credentials, $now, $expiresAt): array {
+        return DB::transaction(function () use ($credentials): array {
+            $now = now('UTC');
             $user = User::query()
                 ->where('email_normalized', $credentials['email'])
                 ->lockForUpdate()
@@ -150,50 +149,13 @@ final class AuthService
                 throw new AuthorizationException('This account is not active.');
             }
 
-            $token = $user->createToken('asana-api', ['*'], $expiresAt);
-
-            UserSession::query()->create([
-                'session_id' => (string) Str::uuid(),
-                'user_id' => $user->user_id,
-                'session_token_hash' => $token->accessToken->token,
-                'login_at' => $now,
-                'last_activity_at' => $now,
-                'expires_at' => $expiresAt,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
-
-            $user->forceFill([
-                'last_login_at' => $now,
-                'updated_at' => $now,
-            ])->save();
-
-            $this->activityLogger->record(
-                'ACCOUNT',
-                'LOGIN_SUCCESS',
-                'SUCCESS',
-                $user->user_id,
-                $user->user_id,
-                'PERSONAL_ACCESS_TOKEN',
-                (string) $token->accessToken->getKey(),
-            );
-
-            return [
-                'user' => $user,
-                'access_token' => $token->plainTextToken,
-            ];
+            return $this->issueSession($user, $now, 'LOGIN_SUCCESS');
         });
-
-        return [
-            'user' => $login['user'],
-            'access_token' => $login['access_token'],
-            'expires_at' => $expiresAt,
-        ];
     }
 
-    public function verifyEmail(string $token): User
+    public function verifyEmail(string $token): array
     {
-        return DB::transaction(function () use ($token): User {
+        return DB::transaction(function () use ($token): array {
             $now = now('UTC');
             $user = User::query()
                 ->where('action_token_hash', $this->actionTokens->hash($token))
@@ -205,7 +167,7 @@ final class AuthService
 
             if ($user === null) {
                 throw ValidationException::withMessages([
-                    'token' => 'This verification link is invalid or expired.',
+                    'email_verification_token' => 'This verification link is invalid or expired.',
                 ]);
             }
 
@@ -230,8 +192,44 @@ final class AuthService
                 ['account_status' => 'ACTIVE'],
             );
 
-            return $user;
+            $this->workspaces->activatePendingInvitesForUser($user);
+
+            return $this->issueSession($user, $now, 'VERIFICATION_SESSION_CREATED');
         });
+    }
+
+    private function issueSession(User $user, CarbonInterface $now, string $action): array
+    {
+        $expiresAt = $now->copy()->addMinutes(config('account.session_ttl_minutes'));
+        $token = $user->createToken('asana-api', ['*'], $expiresAt);
+
+        UserSession::query()->create([
+            'session_id' => (string) Str::uuid(),
+            'user_id' => $user->user_id,
+            'session_token_hash' => $token->accessToken->token,
+            'login_at' => $now,
+            'last_activity_at' => $now,
+            'expires_at' => $expiresAt,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $user->forceFill([
+            'last_login_at' => $now,
+            'updated_at' => $now,
+        ])->save();
+
+        $this->activityLogger->record(
+            'ACCOUNT', $action, 'SUCCESS',
+            $user->user_id, $user->user_id, 'PERSONAL_ACCESS_TOKEN',
+            (string) $token->accessToken->getKey(),
+        );
+
+        return [
+            'user' => $user,
+            'access_token' => $token->plainTextToken,
+            'expires_at' => $expiresAt,
+        ];
     }
 
     public function requestEmailChange(User $user, string $newEmail): void

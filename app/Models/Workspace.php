@@ -17,6 +17,7 @@ class Workspace extends Model
     protected $fillable = [
         'workspace_id',
         'workspace_name',
+        'workspace_type',
         'description',
         'logo_storage_key',
         'created_by_user_id',

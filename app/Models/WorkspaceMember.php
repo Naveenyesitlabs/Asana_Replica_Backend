@@ -20,11 +20,29 @@ class WorkspaceMember extends Model
         'invited_email',
         'member_status',
         'workspace_role',
+        'invitation_token_hash',
+        'invited_by_user_id',
+        'invited_at',
+        'invitation_expires_at',
         'joined_at',
     ];
 
     public function workspace(): BelongsTo
     {
         return $this->belongsTo(Workspace::class, 'workspace_id', 'workspace_id');
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'user_id', 'user_id');
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'joined_at' => 'immutable_datetime',
+            'invited_at' => 'immutable_datetime',
+            'invitation_expires_at' => 'immutable_datetime',
+        ];
     }
 }
