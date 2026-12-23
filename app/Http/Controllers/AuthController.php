@@ -13,6 +13,7 @@ use App\Http\Requests\Auth\UpdatePreferencesRequest;
 use App\Http\Requests\Auth\VerifyEmailRequest;
 use App\Http\Requests\Auth\VerifyRegistrationEmailRequest;
 use App\Services\AuthService;
+use App\Services\Common\ModulePermissions;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
@@ -40,7 +41,7 @@ final class AuthController extends Controller
         ], 201);
     }
 
-    public function login(LoginRequest $request, AuthService $auth): JsonResponse
+    public function login(LoginRequest $request, AuthService $auth, ModulePermissions $permissions): JsonResponse
     {
         try {
             $session = $auth->login($request->validated());
@@ -71,6 +72,8 @@ final class AuthController extends Controller
                     'email' => $user->email,
                     'account_status' => $user->account_status,
                     'email_verified_at' => $user->email_verified_at?->toIso8601String(),
+                    'user_role' => $user->user_role,
+                    'module_permissions' => $permissions->forUser($user),
                 ],
             ],
         ]);

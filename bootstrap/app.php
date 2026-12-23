@@ -8,6 +8,8 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use App\Http\Middleware\CheckAdmin;
+use App\Http\Middleware\CheckModulePermission;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -31,10 +33,19 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::middleware('api')
                 ->prefix('api')
                 ->group(base_path('routes/notification.php'));
+            Route::middleware('api')
+                ->prefix('api')
+                ->group(base_path('routes/admin.php'));
+            Route::middleware('api')
+                ->prefix('api')
+                ->group(base_path('routes/task.php'));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        // API middleware is registered here when required.
+        $middleware->alias([
+            'app.admin' => CheckAdmin::class,
+            'module.access' => CheckModulePermission::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->render(function (ValidationException $exception, Request $request) {
@@ -65,6 +76,8 @@ return Application::configure(basePath: dirname(__DIR__))
             $message = match ($status) {
                 404 => match (true) {
                     $request->routeIs('api.v1.projects.*') => 'Project not found.',
+                    $request->routeIs('api.v1.tasks.download-task-attachment') => 'Attachment not found.',
+                    $request->routeIs('api.v1.tasks.*') => 'Task not found.',
                     $request->routeIs('api.v1.notifications.*') => 'Notification not found.',
                     default => 'Resource not found.',
                 },

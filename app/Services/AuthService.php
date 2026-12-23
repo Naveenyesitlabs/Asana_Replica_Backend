@@ -11,6 +11,7 @@ use App\Notifications\VerifyEmailChangeEmail;
 use App\Services\Common\ActionTokenService;
 use App\Services\Common\ActivityLogger;
 use App\Services\Common\MediaUrl;
+use App\Services\Common\ModulePermissions;
 use Carbon\CarbonInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -33,6 +34,7 @@ final class AuthService
         private readonly ActionTokenService $actionTokens,
         private readonly MediaUrl $mediaUrl,
         private readonly WorkspaceService $workspaces,
+        private readonly ModulePermissions $modulePermissions,
     ) {
     }
 
@@ -571,6 +573,10 @@ final class AuthService
                 throw new AuthorizationException('This account is not active.');
             }
 
+            if ($lockedUser->user_role === 'Administrator') {
+                throw new AuthorizationException('Main Administrator account cannot be deactivated.');
+            }
+
             if (WorkspaceMember::query()
                 ->where('user_id', $lockedUser->user_id)
                 ->where('member_status', 'ACTIVE')
@@ -647,6 +653,7 @@ final class AuthService
             'designation' => $user->designation,
             'account_status' => $user->account_status,
             'user_role' => $user->user_role,
+            'module_permissions' => $this->modulePermissions->forUser($user),
             'email_verified_at' => $user->email_verified_at?->toIso8601String(),
             'account_preferences' => $user->account_preferences,
             'notification_preferences' => $user->notification_preferences,

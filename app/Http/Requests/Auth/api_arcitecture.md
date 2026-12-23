@@ -36,3 +36,16 @@ Module 4 ke liye 13 APIs kaafi hain: 12 nayi aur 1 pehle se bani hui.
 11. Create Section — task group/workflow stage bhi section se handle hoga
 12. Update Section — naam badalna
 13. Delete Section
+
+Module 5 ke liye 17 practical APIs rakhunga. A, B, C, D mein repeat hui functionality ke liye alag API nahi banegi.
+
+1. Create Task
+2. List Tasks — search, filter, sort, assigned aur overdue
+3. Get Task Details — assignee, collaborators, comments aur attachments
+4. Update Task — edit, assign/reassign, complete/reopen, dates, priority, collaborators aur section change
+5. Delete Task
+6. Duplicate Task
+7. Task Activity History
+8. Add Task Comment
+9. Upload Task Attachment
+10. Download Task Attachment
