@@ -10,14 +10,13 @@ use App\Models\WorkspaceMember;
 use App\Notifications\WorkspaceInvitationEmail;
 use App\Services\Common\ActionTokenService;
 use App\Services\Common\ActivityLogger;
+use App\Services\Common\InAppNotifier;
 use App\Services\Common\MediaUrl;
+use App\Services\Common\ProjectAccess;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -30,6 +29,8 @@ final class WorkspaceService
         private readonly ActivityLogger $activityLogger,
         private readonly MediaUrl $mediaUrl,
         private readonly ActionTokenService $actionTokens,
+        private readonly ProjectAccess $projectAccess,
+        private readonly InAppNotifier $inAppNotifier,
     ) {
     }
 
@@ -50,45 +51,40 @@ final class WorkspaceService
             ->all();
     }
 
-    public function listProjects(User $user, string $workspaceId): array
+    public function listProjects(User $user, array $filters): array
     {
         $this->ensureActive($user);
+        $workspaceId = $filters['workspace_id'];
         $membership = $this->activeMembership($user, $workspaceId);
 
-        $projects = Project::query()
-            ->where('workspace_id', $workspaceId)
-            ->whereNull('archived_at');
+        $projects = $this->projectAccess->visibleInWorkspace($user, $membership);
 
-        if ($membership->workspace_role !== 'WORKSPACE_OWNER') {
-            $hasTeams = Schema::hasTable('team_members');
+        $archiveStatus = $filters['archive_status'] ?? 'ACTIVE';
 
-            $projects->where(function (Builder $query) use ($user, $hasTeams): void {
-                $query->where('visibility', 'WORKSPACE')
-                    ->orWhere('owner_user_id', $user->user_id)
-                    ->orWhereExists(function (QueryBuilder $members) use ($user): void {
-                        $members->selectRaw('1')
-                            ->from('project_members')
-                            ->whereColumn('project_members.project_id', 'projects.project_id')
-                            ->where('project_members.user_id', $user->user_id)
-                            ->where('project_members.member_status', 'ACTIVE');
-                    });
-
-                if ($hasTeams) {
-                    $query->orWhere(function (Builder $teams) use ($user): void {
-                        $teams->where('visibility', 'TEAM')
-                            ->whereExists(function (QueryBuilder $members) use ($user): void {
-                                $members->selectRaw('1')
-                                    ->from('team_members')
-                                    ->whereColumn('team_members.team_id', 'projects.team_id')
-                                    ->where('team_members.user_id', $user->user_id)
-                                    ->where('team_members.member_status', 'ACTIVE');
-                            });
-                    });
-                }
-            });
+        if ($archiveStatus === 'ACTIVE') {
+            $projects->whereNull('archived_at');
+        } elseif ($archiveStatus === 'ARCHIVED') {
+            $projects->whereNotNull('archived_at');
         }
 
-        return $projects->orderByDesc('created_at')->get()
+        if (! empty($filters['search'])) {
+            $projects->where('project_name', 'like', '%'.$filters['search'].'%');
+        }
+
+        foreach (['project_status', 'visibility', 'default_view', 'team_id', 'owner_user_id'] as $field) {
+            if (isset($filters[$field])) {
+                $projects->where($field, $filters[$field]);
+            }
+        }
+
+        $sortBy = $filters['sort_by'] ?? 'created_at';
+        $sortDirection = $filters['sort_direction'] ?? 'desc';
+
+        if (in_array($sortBy, ['start_date', 'due_date'], true)) {
+            $projects->orderByRaw($sortBy.' IS NULL');
+        }
+
+        return $projects->orderBy($sortBy, $sortDirection)->orderBy('project_id')->get()
             ->map(fn (Project $project): array => [
                 'project_id' => $project->project_id,
                 'workspace_id' => $project->workspace_id,
@@ -102,6 +98,8 @@ final class WorkspaceService
                 'start_date' => $project->start_date?->toDateString(),
                 'due_date' => $project->due_date?->toDateString(),
                 'created_at' => $project->created_at?->toIso8601String(),
+                'updated_at' => $project->updated_at?->toIso8601String(),
+                'archived_at' => $project->archived_at?->toIso8601String(),
             ])->all();
     }
 
@@ -284,6 +282,10 @@ final class WorkspaceService
                 throw new ServiceUnavailableHttpException(null, 'Invitation email could not be delivered. Check SMTP settings.');
             }
 
+            if ($target !== null) {
+                $this->notifyInvitation($target, $workspace, $invite->workspace_member_id);
+            }
+
             return [
                 'workspace_member_id' => $invite->workspace_member_id,
                 'workspace_id' => $workspace->workspace_id,
@@ -384,6 +386,8 @@ final class WorkspaceService
                 ['workspace_id' => $workspace->workspace_id],
             );
 
+            $this->notifyInvitation($user, $workspace, $invitation->workspace_member_id);
+
             return 'accepted';
         });
     }
@@ -448,6 +452,8 @@ final class WorkspaceService
                 $user->user_id, $user->user_id, 'WORKSPACE_MEMBER', $lockedInvite->workspace_member_id,
                 ['workspace_id' => $workspace->workspace_id],
             );
+
+            $this->notifyInvitation($user, $workspace, $lockedInvite->workspace_member_id);
         }
     }
 
@@ -712,6 +718,16 @@ final class WorkspaceService
         $workspace->load('planVersion');
 
         return $this->workspaceData($workspace, 'WORKSPACE_OWNER');
+    }
+
+    private function notifyInvitation(User $user, Workspace $workspace, string $invitationId): void
+    {
+        $this->inAppNotifier->send($user, 'WORKSPACE_INVITATION', 'invitation', [
+            'title' => 'Workspace invitation',
+            'message' => 'You were invited to '.$workspace->workspace_name.'.',
+            'reference_type' => 'WORKSPACE',
+            'reference_id' => $workspace->workspace_id,
+        ], 'workspace-invitation:'.$invitationId);
     }
 
     private function activeMembership(User $user, string $workspaceId, bool $lock = false): WorkspaceMember

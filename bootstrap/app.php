@@ -1,11 +1,14 @@
 <?php
 
 use Illuminate\Foundation\Application;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -19,6 +22,15 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::middleware('api')
                 ->prefix('api')
                 ->group(base_path('routes/workspace.php'));
+            Route::middleware('api')
+                ->prefix('api')
+                ->group(base_path('routes/team.php'));
+            Route::middleware('api')
+                ->prefix('api')
+                ->group(base_path('routes/project.php'));
+            Route::middleware('api')
+                ->prefix('api')
+                ->group(base_path('routes/notification.php'));
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
@@ -34,6 +46,43 @@ return Application::configure(basePath: dirname(__DIR__))
                 'success' => false,
                 'message' => collect($exception->errors())->flatten()->first() ?? 'Invalid request.',
             ], $exception->status);
+        });
+
+        $exceptions->render(function (AuthenticationException $exception, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        });
+
+        $exceptions->render(function (HttpExceptionInterface $exception, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            $status = $exception->getStatusCode();
+            $message = match ($status) {
+                404 => match (true) {
+                    $request->routeIs('api.v1.projects.*') => 'Project not found.',
+                    $request->routeIs('api.v1.notifications.*') => 'Notification not found.',
+                    default => 'Resource not found.',
+                },
+                403 => $exception->getMessage() ?: 'Access denied.',
+                429 => 'Too many requests.',
+                503 => $exception->getMessage() ?: 'Service unavailable.',
+                default => $status >= 500 ? 'Internal server error.' : 'Request failed.',
+            };
+
+            return response()->json(['success' => false, 'message' => $message], $status);
+        });
+
+        $exceptions->render(function (\Throwable $exception, Request $request) {
+            if (! $request->is('api/*') || $exception instanceof HttpResponseException) {
+                return null;
+            }
+
+            return response()->json(['success' => false, 'message' => 'Internal server error.'], 500);
         });
 
     })

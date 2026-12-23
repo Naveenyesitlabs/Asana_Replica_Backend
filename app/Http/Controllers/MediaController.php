@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Models\Workspace;
-use App\Models\WorkspaceMember;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -14,43 +13,31 @@ final class MediaController extends Controller
 {
     public function show(Request $request): Response
     {
-        $user = $request->user();
         $storageKey = $request->query('key');
-        $savedKey = $user->profile_picture_storage_key;
 
-        if (! is_string($storageKey) || $user->account_status !== 'ACTIVE' || $user->email_verified_at === null) {
+        if (! is_string($storageKey)) {
             return $this->notFound();
         }
 
-        $isOwnProfilePicture = is_string($savedKey)
-            && hash_equals($savedKey, $storageKey)
-            && str_starts_with($storageKey, 'profile-pictures/'.$user->user_id.'/');
-
         $picturePath = explode('/', $storageKey, 3);
-        $isFellowMemberPicture = count($picturePath) === 3
+        $isProfilePicture = count($picturePath) === 3
             && $picturePath[0] === 'profile-pictures'
+            && $this->isImageFileName($picturePath[2])
             && User::query()
                 ->whereKey($picturePath[1])
                 ->where('profile_picture_storage_key', $storageKey)
-                ->exists()
-            && WorkspaceMember::query()
-                ->where('user_id', $picturePath[1])
-                ->where('member_status', 'ACTIVE')
-                ->whereIn('workspace_id', WorkspaceMember::query()
-                    ->select('workspace_id')
-                    ->where('user_id', $user->user_id)
-                    ->where('member_status', 'ACTIVE'))
                 ->exists();
 
-        $isWorkspaceLogo = str_starts_with($storageKey, 'workspace-logos/')
+        $logoPath = explode('/', $storageKey, 3);
+        $isWorkspaceLogo = count($logoPath) === 3
+            && $logoPath[0] === 'workspace-logos'
+            && $this->isImageFileName($logoPath[2])
             && Workspace::query()
+                ->whereKey($logoPath[1])
                 ->where('logo_storage_key', $storageKey)
-                ->whereHas('members', fn ($query) => $query
-                    ->where('user_id', $user->user_id)
-                    ->where('member_status', 'ACTIVE'))
                 ->exists();
 
-        if (! $isOwnProfilePicture && ! $isFellowMemberPicture && ! $isWorkspaceLogo) {
+        if (! $isProfilePicture && ! $isWorkspaceLogo) {
             return $this->notFound();
         }
 
@@ -61,8 +48,13 @@ final class MediaController extends Controller
         }
 
         return $disk->response($storageKey, null, [
-            'Cache-Control' => 'private, max-age=300',
+            'Cache-Control' => 'public, max-age=300',
         ], 'inline');
+    }
+
+    private function isImageFileName(string $fileName): bool
+    {
+        return (bool) preg_match('/\A[a-zA-Z0-9]{40}\.(?:jpe?g|png|webp)\z/i', $fileName);
     }
 
     private function notFound(): JsonResponse

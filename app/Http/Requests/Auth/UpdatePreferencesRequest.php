@@ -17,7 +17,7 @@ class UpdatePreferencesRequest extends FormRequest
             'account_preferences' => ['sometimes', 'array:language,timezone,date_format', 'min:1'],
             'account_preferences.language' => ['sometimes', 'string', 'max:10'],
             'account_preferences.timezone' => ['sometimes', 'timezone'],
-            'account_preferences.date_format' => ['sometimes', 'string', 'in:ISO,MM/DD/YYYY,DD/MM/YYYY'],
+            'account_preferences.date_format' => ['sometimes', 'string', 'in:ISO,MM/DD/YYYY,DD-MM-YYYY,YYYY-MM-DD'],
             'notification_preferences' => ['sometimes', 'array:in_app,email', 'min:1'],
             'notification_preferences.in_app' => ['sometimes', 'array:assignment,mention,invitation,due_date', 'min:1'],
             'notification_preferences.in_app.assignment' => ['sometimes', 'boolean'],

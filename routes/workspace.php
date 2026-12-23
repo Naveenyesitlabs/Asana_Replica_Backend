@@ -12,7 +12,7 @@ Route::prefix('v1/workspaces')->middleware('auth:sanctum')->group(function (): v
         ->name('api.v1.workspaces.my-workspaces');
     Route::get('/list-workspace-members', [WorkspaceController::class, 'listMembers'])
         ->name('api.v1.workspaces.list-workspace-members');
-    Route::get('/list-workspace-projects', [WorkspaceController::class, 'listProjects'])
+    Route::post('/list-workspace-projects', [WorkspaceController::class, 'listProjects'])
         ->name('api.v1.workspaces.list-workspace-projects');
     Route::get('/get-workspace-member-profile', [WorkspaceController::class, 'getMemberProfile'])
         ->name('api.v1.workspaces.get-workspace-member-profile');

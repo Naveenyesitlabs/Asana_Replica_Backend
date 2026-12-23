@@ -22,14 +22,15 @@ final class WorkspaceInvitationEmail extends Notification
 
     public function toMail($notifiable): MailMessage
     {
-        $deployedLink = route('api.v1.workspaces.invite-member-link', [
+        $backendUrl = rtrim(config('app.url'), '/');
+        $deployedLink = $backendUrl.route('api.v1.workspaces.invite-member-link', [
             'token' => $this->token,
             'frontend' => 'deployed',
-        ]);
-        $localLink = route('api.v1.workspaces.invite-member-link', [
+        ], false);
+        $localLink = $backendUrl.route('api.v1.workspaces.invite-member-link', [
             'token' => $this->token,
             'frontend' => 'local',
-        ]);
+        ], false);
 
         return (new MailMessage)
             ->subject('Invitation to join '.$this->workspaceName)

@@ -55,7 +55,7 @@ final class WorkspaceController extends Controller
             'message' => 'Workspace projects fetched successfully.',
             'data' => [
                 'workspace_id' => $request->validated('workspace_id'),
-                'projects' => $workspaces->listProjects($request->user(), $request->validated('workspace_id')),
+                'projects' => $workspaces->listProjects($request->user(), $request->validated()),
             ],
         ]);
     }
