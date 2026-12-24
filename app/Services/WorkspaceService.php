@@ -160,12 +160,13 @@ final class WorkspaceService
         $activeMembers = WorkspaceMember::query()
             ->where('workspace_id', $workspaceId)
             ->where('member_status', 'ACTIVE')
-            ->with('user:user_id,full_name,profile_picture_storage_key,designation')
+            ->with('user:user_id,full_name,email,profile_picture_storage_key,designation')
             ->orderBy('joined_at')
             ->get()
             ->map(fn (WorkspaceMember $member): array => [
                 'workspace_member_id' => $member->workspace_member_id,
                 'full_name' => $member->user->full_name,
+                'email' => $member->user->email,
                 'designation' => $member->user->designation,
                 'profile_picture_url' => $this->mediaUrl->forStorageKey($member->user->profile_picture_storage_key),
                 'workspace_role' => $member->workspace_role,
@@ -186,6 +187,7 @@ final class WorkspaceService
                 ->get()
                 ->map(fn (WorkspaceMember $invite): array => [
                     'workspace_member_id' => $invite->workspace_member_id,
+                    'email' => $invite->invited_email,
                     'invited_email' => $invite->invited_email,
                     'invited_at' => $invite->invited_at?->toIso8601String(),
                     'expires_at' => $this->invitationExpiresAt($invite),

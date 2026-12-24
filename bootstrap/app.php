@@ -81,6 +81,8 @@ return Application::configure(basePath: dirname(__DIR__))
                     $request->routeIs('api.v1.projects.*') => 'Project not found.',
                     $request->routeIs('api.v1.tasks.download-task-attachment') => 'Attachment not found.',
                     $request->routeIs('api.v1.tasks.*') => 'Task not found.',
+                    $request->routeIs('api.v1.subtasks.download-subtask-attachment') => 'Attachment not found.',
+                    $request->routeIs('api.v1.subtasks.*') => 'Subtask not found.',
                     $request->routeIs('api.v1.notifications.*') => 'Notification not found.',
                     default => 'Resource not found.',
                 },

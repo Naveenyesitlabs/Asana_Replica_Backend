@@ -29,13 +29,21 @@ final class TaskService
     ) {
     }
 
-    public function uploadAttachment(User $user, string $taskId, UploadedFile $file): array
+    public function uploadSubtaskAttachment(User $user, string $taskId, UploadedFile $file): array
+    {
+        return $this->uploadAttachment($user, $taskId, $file, true);
+    }
+
+    public function uploadAttachment(User $user, string $taskId, UploadedFile $file, bool $subtaskOnly = false): array
     {
         $storageKey = null;
 
         try {
-            return DB::transaction(function () use ($user, $taskId, $file, &$storageKey): array {
+            return DB::transaction(function () use ($user, $taskId, $file, $subtaskOnly, &$storageKey): array {
                 [$actor, $task, $project] = $this->accessibleTask($user, $taskId);
+                if ($subtaskOnly && $task->parent_task_id === null) {
+                    throw ValidationException::withMessages(['task_id' => 'Select a subtask ID.']);
+                }
                 if ($project->archived_at !== null) {
                     throw ValidationException::withMessages(['task_id' => 'Restore this project before uploading attachments.']);
                 }
@@ -87,7 +95,12 @@ final class TaskService
         }
     }
 
-    public function downloadAttachment(User $user, string $attachmentId): StreamedResponse
+    public function downloadSubtaskAttachment(User $user, string $attachmentId): StreamedResponse
+    {
+        return $this->downloadAttachment($user, $attachmentId, true);
+    }
+
+    public function downloadAttachment(User $user, string $attachmentId, bool $subtaskOnly = false): StreamedResponse
     {
         $attachment = DB::table('task_attachments')
             ->where('attachment_id', $attachmentId)
@@ -97,6 +110,9 @@ final class TaskService
             abort(404);
         }
         [$actor, $task, $project] = $this->accessibleTask($user, $attachment->task_id);
+        if ($subtaskOnly && $task->parent_task_id === null) {
+            throw ValidationException::withMessages(['attachment_id' => 'Select a subtask attachment.']);
+        }
         $disk = Storage::disk('local');
         if (! $disk->exists($attachment->storage_key)) {
             abort(404);
@@ -115,9 +131,14 @@ final class TaskService
         ]);
     }
 
-    public function addComment(User $user, string $taskId, string $text): array
+    public function addSubtaskComment(User $user, string $taskId, string $text): array
     {
-        return DB::transaction(function () use ($user, $taskId, $text): array {
+        return $this->addComment($user, $taskId, $text, true);
+    }
+
+    public function addComment(User $user, string $taskId, string $text, bool $subtaskOnly = false): array
+    {
+        return DB::transaction(function () use ($user, $taskId, $text, $subtaskOnly): array {
             $task = Task::query()->whereKey($taskId)->lockForUpdate()->first();
             if ($task === null) {
                 abort(404);
@@ -127,6 +148,9 @@ final class TaskService
                 abort(404);
             }
             [$actor, $project] = $this->readableProject($user, $section->project_id);
+            if ($subtaskOnly && $task->parent_task_id === null) {
+                throw ValidationException::withMessages(['task_id' => 'Select a subtask ID.']);
+            }
             if ($project->archived_at !== null) {
                 throw ValidationException::withMessages(['task_id' => 'Restore this project before commenting on tasks.']);
             }
@@ -210,10 +234,18 @@ final class TaskService
         ];
     }
 
-    public function delete(User $user, string $taskId): array
+    public function deleteSubtask(User $user, string $taskId): array
     {
-        return DB::transaction(function () use ($user, $taskId): array {
+        return $this->delete($user, $taskId, true);
+    }
+
+    public function delete(User $user, string $taskId, bool $subtaskOnly = false): array
+    {
+        return DB::transaction(function () use ($user, $taskId, $subtaskOnly): array {
             [$actor, $task, $project] = $this->editableTask($user, $taskId, 'delete');
+            if ($subtaskOnly && $task->parent_task_id === null) {
+                throw ValidationException::withMessages(['task_id' => 'Select a subtask ID.']);
+            }
             $now = now('UTC');
             $updates = ['deleted_at' => $now, 'updated_at' => $now, 'updated_by_user_id' => $actor->user_id];
 
@@ -283,10 +315,18 @@ final class TaskService
         });
     }
 
-    public function update(User $user, array $data): array
+    public function updateSubtask(User $user, array $data): array
     {
-        return DB::transaction(function () use ($user, $data): array {
+        return $this->update($user, $data, true);
+    }
+
+    public function update(User $user, array $data, bool $subtaskOnly = false): array
+    {
+        return DB::transaction(function () use ($user, $data, $subtaskOnly): array {
             [$actor, $task, $project] = $this->editableTask($user, $data['task_id'], 'update');
+            if ($subtaskOnly && $task->parent_task_id === null) {
+                throw ValidationException::withMessages(['task_id' => 'Select a subtask ID.']);
+            }
 
             $newStart = array_key_exists('start_date', $data) ? $data['start_date'] : $task->start_date?->toDateString();
             $newDue = array_key_exists('due_date', $data) ? $data['due_date'] : $task->due_date?->toDateString();
