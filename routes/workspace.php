@@ -11,6 +11,9 @@ Route::prefix('v1/workspaces')->middleware('auth:sanctum')->group(function (): v
     Route::get('/my-workspaces', [WorkspaceController::class, 'index'])
         ->middleware('module.access:WORKSPACE,read')
         ->name('api.v1.workspaces.my-workspaces');
+    Route::post('/switch-workspace', [WorkspaceController::class, 'switchWorkspace'])
+        ->middleware(['module.access:WORKSPACE,read', 'throttle:20,1'])
+        ->name('api.v1.workspaces.switch-workspace');
     Route::get('/list-workspace-members', [WorkspaceController::class, 'listMembers'])
         ->middleware('module.access:WORKSPACE,read')
         ->name('api.v1.workspaces.list-workspace-members');

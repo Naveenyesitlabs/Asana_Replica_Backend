@@ -36,19 +36,67 @@ final class WorkspaceService
 
     public function listForUser(User $user): array
     {
-        $this->ensureActive($user);
+        return DB::transaction(function () use ($user): array {
+            $lockedUser = User::query()->whereKey($user->user_id)->lockForUpdate()->firstOrFail();
+            $this->ensureActive($lockedUser);
 
-        return WorkspaceMember::query()
-            ->where('user_id', $user->user_id)
-            ->where('member_status', 'ACTIVE')
-            ->with('workspace.planVersion')
-            ->orderByDesc('joined_at')
-            ->get()
-            ->map(fn (WorkspaceMember $member): array => $this->workspaceData(
-                $member->workspace,
-                $member->workspace_role,
-            ))
-            ->all();
+            $members = WorkspaceMember::query()
+                ->where('user_id', $lockedUser->user_id)
+                ->where('member_status', 'ACTIVE')
+                ->with('workspace.planVersion')
+                ->orderByDesc('joined_at')
+                ->get();
+
+            $selected = $members->first(fn (WorkspaceMember $member): bool =>
+                $member->workspace_id === $lockedUser->selected_workspace_id
+            ) ?? $members->first();
+
+            if ($lockedUser->selected_workspace_id !== $selected?->workspace_id) {
+                $lockedUser->forceFill(['selected_workspace_id' => $selected?->workspace_id])->save();
+            }
+
+            $workspaces = $members->map(fn (WorkspaceMember $member): array => $this->workspaceData(
+                $member->workspace, $member->workspace_role,
+            ))->all();
+
+            return [
+                'selected_workspace_id' => $selected?->workspace_id,
+                'selected_workspace' => $selected === null ? null : [
+                    ...$this->workspaceData($selected->workspace, $selected->workspace_role),
+                    'current_active_members' => WorkspaceMember::query()
+                        ->where('workspace_id', $selected->workspace_id)
+                        ->where('member_status', 'ACTIVE')
+                        ->count(),
+                ],
+                'workspaces' => $workspaces,
+            ];
+        });
+    }
+
+    public function switchWorkspace(User $user, string $workspaceId): array
+    {
+        return DB::transaction(function () use ($user, $workspaceId): array {
+            $lockedUser = User::query()->whereKey($user->user_id)->lockForUpdate()->firstOrFail();
+            $this->ensureActive($lockedUser);
+
+            $member = WorkspaceMember::query()
+                ->where('user_id', $lockedUser->user_id)
+                ->where('workspace_id', $workspaceId)
+                ->where('member_status', 'ACTIVE')
+                ->with('workspace.planVersion')
+                ->first();
+            if ($member === null) {
+                throw ValidationException::withMessages([
+                    'workspace_id' => 'You are not an active member of this workspace.',
+                ]);
+            }
+
+            if ($lockedUser->selected_workspace_id !== $workspaceId) {
+                $lockedUser->forceFill(['selected_workspace_id' => $workspaceId])->save();
+            }
+
+            return $this->workspaceData($member->workspace, $member->workspace_role);
+        });
     }
 
     public function listProjects(User $user, array $filters): array
@@ -499,6 +547,10 @@ final class WorkspaceService
                 'updated_at' => $now,
             ])->save();
 
+            User::query()->whereKey($member->user_id)
+                ->where('selected_workspace_id', $workspace->workspace_id)
+                ->update(['selected_workspace_id' => null]);
+
             $this->activityLogger->record(
                 'WORKSPACE', 'MEMBER_REMOVED', 'SUCCESS',
                 $member->user_id, $owner->user_id, 'WORKSPACE_MEMBER', $member->workspace_member_id,
@@ -549,6 +601,10 @@ final class WorkspaceService
                 'removed_by_user_id' => null,
                 'updated_at' => $now,
             ])->save();
+
+            if ($lockedUser->selected_workspace_id === $workspaceId) {
+                $lockedUser->forceFill(['selected_workspace_id' => null])->save();
+            }
 
             $this->activityLogger->record(
                 'WORKSPACE', 'MEMBER_LEFT', 'SUCCESS',
@@ -618,6 +674,10 @@ final class WorkspaceService
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);
+
+                if ($lockedUser->selected_workspace_id === null) {
+                    $lockedUser->forceFill(['selected_workspace_id' => $workspaceId])->save();
+                }
 
                 $this->activityLogger->record(
                     'WORKSPACE',

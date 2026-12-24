@@ -10,6 +10,7 @@ use App\Http\Requests\Workspace\LeaveWorkspaceRequest;
 use App\Http\Requests\Workspace\ListWorkspaceMembersRequest;
 use App\Http\Requests\Workspace\ListWorkspaceProjectsRequest;
 use App\Http\Requests\Workspace\RemoveWorkspaceMemberRequest;
+use App\Http\Requests\Workspace\SwitchWorkspaceRequest;
 use App\Http\Requests\Workspace\UpdateWorkspaceRequest;
 use App\Services\WorkspaceService;
 use Illuminate\Http\RedirectResponse;
@@ -35,7 +36,18 @@ final class WorkspaceController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Workspaces fetched successfully.',
-            'data' => ['workspaces' => $workspaces->listForUser($request->user())],
+            'data' => $workspaces->listForUser($request->user()),
+        ]);
+    }
+
+    public function switchWorkspace(SwitchWorkspaceRequest $request, WorkspaceService $workspaces): JsonResponse
+    {
+        return response()->json([
+            'success' => true,
+            'message' => 'Workspace selected successfully.',
+            'data' => ['selected_workspace' => $workspaces->switchWorkspace(
+                $request->user(), $request->validated('workspace_id'),
+            )],
         ]);
     }
 

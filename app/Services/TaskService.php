@@ -445,8 +445,45 @@ final class TaskService
 
         $today = now($actor->account_preferences['timezone'] ?? 'UTC')->toDateString();
 
+        $subtasks = $task->parent_task_id === null
+            ? DB::table('tasks as subtasks')
+                ->leftJoin('users as subtask_assignee', 'subtask_assignee.user_id', '=', 'subtasks.assignee_user_id')
+                ->where('subtasks.parent_task_id', $task->task_id)
+                ->whereNull('subtasks.deleted_at')
+                ->orderBy('subtasks.position')
+                ->orderBy('subtasks.task_id')
+                ->get([
+                    'subtasks.task_id', 'subtasks.task_name', 'subtasks.description',
+                    'subtasks.assignee_user_id', 'subtask_assignee.full_name as assignee_name',
+                    'subtask_assignee.profile_picture_storage_key as assignee_picture_key',
+                    'subtasks.start_date', 'subtasks.due_date', 'subtasks.priority',
+                    'subtasks.task_status', 'subtasks.position', 'subtasks.completed_at',
+                ])
+                ->map(fn (object $subtask): array => [
+                    'task_id' => $subtask->task_id,
+                    'task_name' => $subtask->task_name,
+                    'description' => $subtask->description,
+                    'assignee_user_id' => $subtask->assignee_user_id,
+                    'assignee' => $subtask->assignee_user_id === null ? null : [
+                        'user_id' => $subtask->assignee_user_id,
+                        'full_name' => $subtask->assignee_name,
+                        'profile_picture_url' => $this->mediaUrl->forStorageKey($subtask->assignee_picture_key),
+                    ],
+                    'start_date' => $subtask->start_date,
+                    'due_date' => $subtask->due_date,
+                    'priority' => $subtask->priority,
+                    'task_status' => $subtask->task_status,
+                    'position' => $subtask->position,
+                    'completed_at' => $subtask->completed_at === null ? null : Carbon::parse($subtask->completed_at, 'UTC')->toIso8601String(),
+                ])
+                ->all()
+            : [];
+        $totalSubtasks = count($subtasks);
+        $completedSubtasks = count(array_filter($subtasks, static fn (array $subtask): bool => $subtask['task_status'] === 'COMPLETED'));
+
         return [
             'task_id' => $task->task_id,
+            'parent_task_id' => $task->parent_task_id,
             'project_id' => $section->project_id,
             'section_id' => $task->section_id,
             'section_name' => $section->section_name,
@@ -473,6 +510,12 @@ final class TaskService
             'updated_at' => $task->updated_at?->toIso8601String(),
             'comments' => $comments,
             'attachments' => $attachments,
+            'subtasks' => $subtasks,
+            'subtask_progress' => $task->parent_task_id === null ? [
+                'total' => $totalSubtasks,
+                'completed' => $completedSubtasks,
+                'completion_percentage' => $totalSubtasks === 0 ? 0 : round($completedSubtasks * 100 / $totalSubtasks, 2),
+            ] : null,
         ];
     }
 
@@ -563,6 +606,26 @@ final class TaskService
         ];
     }
 
+    public function createSubtask(User $user, array $data): array
+    {
+        $parent = Task::query()->find($data['parent_task_id']);
+        if ($parent === null) {
+            throw ValidationException::withMessages(['parent_task_id' => 'Parent task not found.']);
+        }
+        if ($parent->parent_task_id !== null) {
+            throw ValidationException::withMessages(['parent_task_id' => 'A subtask cannot have its own subtasks.']);
+        }
+        $projectId = DB::table('project_sections')->where('section_id', $parent->section_id)->value('project_id');
+        if ($projectId === null) {
+            throw ValidationException::withMessages(['parent_task_id' => 'Parent task not found.']);
+        }
+
+        return $this->create($user, array_merge($data, [
+            'project_id' => $projectId,
+            'section_id' => $parent->section_id,
+        ]));
+    }
+
     public function create(User $user, array $data): array
     {
         return DB::transaction(function () use ($user, $data): array {
@@ -596,6 +659,17 @@ final class TaskService
                 throw ValidationException::withMessages(['section_id' => 'Section not found in this project.']);
             }
 
+            $parentTaskId = $data['parent_task_id'] ?? null;
+            if ($parentTaskId !== null) {
+                $parent = Task::query()->whereKey($parentTaskId)->lockForUpdate()->first();
+                if ($parent === null || $parent->section_id !== $section->section_id) {
+                    throw ValidationException::withMessages(['parent_task_id' => 'Parent task not found in this section.']);
+                }
+                if ($parent->parent_task_id !== null) {
+                    throw ValidationException::withMessages(['parent_task_id' => 'A subtask cannot have its own subtasks.']);
+                }
+            }
+
             $assigneeId = $data['assignee_user_id'] ?? null;
             $collaboratorIds = $data['collaborator_user_ids'] ?? [];
             if ($assigneeId !== null && in_array($assigneeId, $collaboratorIds, true)) {
@@ -623,6 +697,7 @@ final class TaskService
                 'due_date' => $data['due_date'] ?? null,
                 'priority' => $data['priority'] ?? 'MEDIUM',
                 'task_status' => $status,
+                'parent_task_id' => $parentTaskId,
                 'completed_at' => $status === 'COMPLETED' ? $now : null,
                 'created_by_user_id' => $actor->user_id,
                 'updated_by_user_id' => $actor->user_id,
@@ -640,13 +715,14 @@ final class TaskService
             }
 
             $this->activityLogger->record(
-                'TASK_MANAGEMENT', 'TASK_CREATED', 'SUCCESS',
+                'TASK_MANAGEMENT', $parentTaskId === null ? 'TASK_CREATED' : 'SUBTASK_CREATED', 'SUCCESS',
                 $assigneeId ?? $actor->user_id, $actor->user_id, 'TASK', $task->task_id,
-                ['project_id' => $project->project_id, 'section_id' => $section->section_id],
+                ['project_id' => $project->project_id, 'section_id' => $section->section_id, 'parent_task_id' => $parentTaskId],
             );
 
             return [
                 'task_id' => $task->task_id,
+                'parent_task_id' => $task->parent_task_id,
                 'project_id' => $project->project_id,
                 'section_id' => $task->section_id,
                 'task_name' => $task->task_name,

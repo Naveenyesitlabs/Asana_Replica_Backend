@@ -4,7 +4,7 @@ namespace App\Http\Requests\Task;
 
 use Illuminate\Foundation\Http\FormRequest;
 
-final class CreateTaskRequest extends FormRequest
+class CreateTaskRequest extends FormRequest
 {
     public function authorize(): bool
     {

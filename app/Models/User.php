@@ -28,6 +28,7 @@ class User extends Authenticatable
         'designation',
         'account_status',
         'user_role',
+        'selected_workspace_id',
         'email_verified_at',
         'action_token_hash',
         'action_token_type',
